@@ -22,9 +22,8 @@ HORIZON_DAYS = 90
 # Filter: keep all China events, plus non-CN with importance >= MIN_GLOBAL_IMPORTANCE.
 # WSCN importance is typically 1–4 (4 = highest).
 MIN_GLOBAL_IMPORTANCE = 3
-CN_IDS = {"CN"}
 # Also keep Hong Kong as China-related.
-CN_RELATED_IDS = {"CN", "HK"}
+# WSCN used to tag China as CN; current payloads use CH (Switzerland is SZ).
 
 TZ_SH = timezone(timedelta(hours=8))
 HEADERS = {
@@ -105,11 +104,21 @@ def fetch_all(now: int | None = None) -> list[dict]:
     return list(by_id.values())
 
 
-def keep(item: dict) -> bool:
+def is_china_related(item: dict) -> bool:
     cid = (item.get("country_id") or "").upper()
-    imp = int(item.get("importance") or 0)
-    if cid in CN_RELATED_IDS:
+    country = (item.get("country") or "").strip()
+    if country in ("中国", "中国香港") or cid in ("CN", "HK"):
         return True
+    # Current WSCN China id is CH; only accept it when the name is China/empty.
+    if cid == "CH" and country in ("", "中国", "China"):
+        return True
+    return False
+
+
+def keep(item: dict) -> bool:
+    if is_china_related(item):
+        return True
+    imp = int(item.get("importance") or 0)
     return imp >= MIN_GLOBAL_IMPORTANCE
 
 
@@ -227,7 +236,7 @@ def main() -> None:
     ics = build_ics(raw)
     OUT_PATH.write_bytes(ics.encode("utf-8"))
     kept = [i for i in raw if keep(i)]
-    cn = sum(1 for i in kept if (i.get("country_id") or "").upper() in CN_RELATED_IDS)
+    cn = sum(1 for i in kept if is_china_related(i))
     print(
         f"Wrote {OUT_PATH} ({len(kept)} events from {len(raw)} raw; "
         f"CN/HK={cn}, global high-imp={len(kept) - cn}; "
