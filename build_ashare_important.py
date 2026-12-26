@@ -28,6 +28,8 @@ OUT_PATH = ROOT / "ashare_important.ics"
 API = "https://api-one-wscn.awtmt.com/apiv1/finance/macrodatas"
 CHUNK_DAYS = 28
 HORIZON_DAYS = 90
+# Keep recently released macros so a refresh does not wipe the current month.
+LOOKBACK_DAYS = 30
 
 TZ_SH = timezone(timedelta(hours=8))
 HEADERS = {
@@ -136,9 +138,10 @@ def fetch_chunk(start: int, end: int) -> list[dict]:
 
 def fetch_wscn(now: int | None = None) -> list[dict]:
     now = int(now if now is not None else time.time())
+    window_start = now - LOOKBACK_DAYS * 86400
     horizon_end = now + HORIZON_DAYS * 86400
     by_id: dict = {}
-    cursor = now
+    cursor = window_start
     while cursor < horizon_end:
         chunk_end = min(cursor + CHUNK_DAYS * 86400, horizon_end)
         for it in fetch_chunk(cursor, chunk_end):
@@ -154,9 +157,19 @@ def title_of(item: dict) -> str:
     return (item.get("title") or item.get("event") or "").strip()
 
 
-def keep_cn_macro(item: dict) -> bool:
+def is_china_macro(item: dict) -> bool:
     cid = (item.get("country_id") or "").upper()
-    if cid != "CN":
+    country = (item.get("country") or "").strip()
+    if country == "中国" or cid == "CN":
+        return True
+    # Current WSCN China id is CH; only accept it when the name is China/empty.
+    if cid == "CH" and country in ("", "中国", "China"):
+        return True
+    return False
+
+
+def keep_cn_macro(item: dict) -> bool:
+    if not is_china_macro(item):
         return False
     title = title_of(item)
     if not title:
@@ -200,9 +213,9 @@ def format_macro_desc(item: dict) -> str:
 
 def macro_summary(item: dict) -> str:
     title = title_of(item)
-    cid = (item.get("country_id") or "").upper()
-    if cid == "CN":
+    if is_china_macro(item):
         return f"[宏观] {title}"
+    cid = (item.get("country_id") or "").upper()
     country = (item.get("country") or cid or "").strip()
     if country:
         return f"[宏观·{country}] {title}"
@@ -305,6 +318,12 @@ def main() -> None:
     data = curated.load_data()
     curated_events = curated.all_events(data)
     raw = fetch_wscn()
+    china_raw = [i for i in raw if is_china_macro(i)]
+    if raw and not china_raw:
+        raise SystemExit(
+            "WSCN returned events but none identified as China "
+            "(country_id/country mapping may have changed); aborting"
+        )
     cn = [i for i in raw if keep_cn_macro(i)]
     fomc = [i for i in raw if keep_fomc(i)]
     # de-dupe by id
@@ -318,7 +337,8 @@ def main() -> None:
     print(
         f"Wrote {OUT_PATH} "
         f"(curated={len(curated_events)}, cn_macro={len(cn)}, fomc={len(fomc)}, "
-        f"total={len(curated_events) + len(macros)}; horizon={HORIZON_DAYS}d)"
+        f"total={len(curated_events) + len(macros)}; "
+        f"lookback={LOOKBACK_DAYS}d, horizon={HORIZON_DAYS}d)"
     )
     print("  curated sample:")
     for e in curated_events[:5]:
